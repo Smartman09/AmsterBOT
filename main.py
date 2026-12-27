@@ -2446,9 +2446,9 @@ async def show_premium_panel(event: Message | CallbackQuery, state: FSMContext, 
         await store_panel(state, msg)
 
 
-def premium_buy_keyboard(support: str, en: bool = False) -> InlineKeyboardMarkup:
+def premium_buy_keyboard(support: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="💎 Buy Premium" if en else "💎 Купить премиум", url=f"https://t.me/{support.lstrip('@')}")
+        InlineKeyboardButton(text="💎 Купить премиум", url=f"https://t.me/{support.lstrip('@')}")
     ]])
 
 
@@ -2575,12 +2575,7 @@ async def check_subscriptions(
     return missing, failed
 
 
-def gate_text(failed: list[str], en: bool = False) -> str:
-    if en:
-        text = "Join the channels below to get your file, then tap Check subscriptions."
-        if failed:
-            text += f"\n\nCould not verify: {', '.join(failed)}. The bot must be an admin in these channels."
-        return text
+def gate_text(failed: list[str]) -> str:
     text = "Подпишитесь на каналы, чтобы получить файл"
     if not failed:
         return text
@@ -3197,7 +3192,7 @@ async def file_stats_text(
     return "\n".join(lines)
 
 
-async def channel_button(bot: Bot, channel: str, en: bool = False) -> InlineKeyboardButton:
+async def channel_button(bot: Bot, channel: str) -> InlineKeyboardButton:
     custom_title = await get_button_title(channel)
     title = custom_title or channel
     stored_invite = await get_invite_url(channel)
@@ -3247,21 +3242,19 @@ async def channel_button(bot: Bot, channel: str, en: bool = False) -> InlineKeyb
         title = title[:57] + "..."
     if url:
         return InlineKeyboardButton(text=title, url=url)
-    return InlineKeyboardButton(text=title, callback_data="channel:nolink:en" if en else "channel:nolink")
+    return InlineKeyboardButton(text=title, callback_data="channel:nolink")
 
 
 async def build_subscribe_keyboard(
     bot: Bot,
     file_hash: str,
     channels: list[str] | None = None,
-    en: bool = False,
 ) -> InlineKeyboardMarkup:
     # Только каналы, на которые ещё не подписан (и те, что не удалось проверить).
     targets = channels if channels is not None else await required_channels()
-    rows = [[await channel_button(bot, channel, en)] for channel in targets]
+    rows = [[await channel_button(bot, channel)] for channel in targets]
     rows.append(
-        [InlineKeyboardButton(text="Check subscriptions" if en else "Проверить подписку",
-                              callback_data=f"check_sub:{'en:' if en else ''}{file_hash}")]
+        [InlineKeyboardButton(text="Проверить подписку", callback_data=f"check_sub:{file_hash}")]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -3331,8 +3324,8 @@ async def _send_html_text(bot: Bot, chat_id: int, text: str) -> None:
         await bot.send_message(chat_id, text, protect_content=True)
 
 
-async def send_stored_content(bot: Bot, chat_id: int, row: sqlite3.Row, en: bool = False) -> None:
-    keyboard = premium_buy_keyboard(await support_username(int(_row_get(row, "owner_id") or PRIMARY_ADMIN_ID)), en)
+async def send_stored_content(bot: Bot, chat_id: int, row: sqlite3.Row) -> None:
+    keyboard = premium_buy_keyboard(await support_username(int(_row_get(row, "owner_id") or PRIMARY_ADMIN_ID)))
     file_type = (row["file_type"] or "document").strip()
     caption = row_caption(row)
     file_id = (row["file_id"] or "").strip()
@@ -3498,16 +3491,6 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
         await message.answer("Файл не найден")
         return
 
-    if message.from_user.id not in ADMIN_IDS and not await is_sub_admin(message.from_user.id):
-        await message.answer(
-            "🌐 Выберите язык / Choose your language",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="🇷🇺 Русский", callback_data=f"lang:ru:{payload}"),
-                InlineKeyboardButton(text="🇬🇧 English", callback_data=f"lang:en:{payload}"),
-            ]]),
-        )
-        return
-
     try:
         gate = await deliver_or_gate(bot, message.chat.id, message.from_user.id, payload, row)
     except Exception as exc:
@@ -3519,40 +3502,39 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
         await message.answer(text, reply_markup=keyboard)
 
 
-@router.callback_query(F.data.startswith("lang:ru:"))
-@router.callback_query(F.data.startswith("lang:en:"))
 @router.callback_query(F.data.startswith("check_sub:"))
 async def cb_check_sub(callback: CallbackQuery, bot: Bot) -> None:
-    choosing = callback.data.startswith("lang:")
-    en = callback.data.startswith(("lang:en:", "check_sub:en:"))
-    file_hash = callback.data.split(":", 2 if choosing or en else 1)[-1]
     if callback.from_user and callback.from_user.id not in ADMIN_IDS:
         flood = await flood_guard(callback.from_user.id, bot)
         if flood:
-            await callback.answer("Too many requests. Please wait." if en else "Слишком много запросов, подождите.", show_alert=True)
+            await callback.answer("Слишком много запросов, подождите.", show_alert=True)
             return
-    row = await get_file(file_hash) if HASH_RE.fullmatch(file_hash) else None
+    file_hash = callback.data.split(":", 1)[1]
+    if not HASH_RE.fullmatch(file_hash):
+        await callback.answer("Файл не найден", show_alert=True)
+        return
+
+    row = await get_file(file_hash)
     if row is None:
-        await callback.answer("File not found" if en else "Файл не найден", show_alert=True)
+        await callback.answer("Файл не найден", show_alert=True)
         return
 
     await touch_user(callback.from_user)
     premium = await is_premium_user(callback.from_user.id, int(_row_get(row, "owner_id") or PRIMARY_ADMIN_ID))
     if bool(_row_get(row, "is_premium", 0)) and not premium:
-        await callback.answer("Premium is required for this file." if en else "Для этого файла нужна премиум подписка", show_alert=True)
-        support = await support_username(int(_row_get(row, "owner_id") or PRIMARY_ADMIN_ID))
-        await bot.send_message(callback.from_user.id, "Buy Premium:" if en else "Купить премиум подписку:", reply_markup=premium_buy_keyboard(support, en))
+        await callback.answer("Для этого файла нужна премиум подписка", show_alert=True)
+        await bot.send_message(callback.from_user.id, "Купить премиум подписку:", reply_markup=premium_buy_keyboard(await support_username(int(_row_get(row, "owner_id") or PRIMARY_ADMIN_ID))))
         return
     try:
         missing, failed = ([], []) if premium else await check_subscriptions(bot, callback.from_user.id, file_hash)
     except Exception as exc:
         logger.warning("Ошибка проверки подписки (%s).", exc)
-        await callback.answer("Verification failed. Please try again." if en else "Ошибка проверки. Попробуйте ещё раз.", show_alert=True)
+        await callback.answer("Ошибка проверки. Попробуйте ещё раз.", show_alert=True)
         return
 
     if missing or failed:
-        keyboard = await build_subscribe_keyboard(bot, file_hash, missing + failed, en)
-        text = gate_text(failed, en)
+        keyboard = await build_subscribe_keyboard(bot, file_hash, missing + failed)
+        text = gate_text(failed)
         if isinstance(callback.message, Message):
             try:
                 await callback.message.edit_text(text, reply_markup=keyboard)
@@ -3564,30 +3546,27 @@ async def cb_check_sub(callback: CallbackQuery, bot: Bot) -> None:
                         await callback.message.answer(text, reply_markup=keyboard)
                     except Exception:
                         pass
-        if choosing:
-            await callback.answer()
-        elif missing:
-            await callback.answer("Join the remaining channels" if en else "Подпишитесь на оставшиеся каналы", show_alert=True)
+        if missing:
+            await callback.answer("Подпишитесь на оставшиеся каналы", show_alert=True)
         else:
             await callback.answer(
-                "Verification failed. The bot must be a channel admin." if en else "Не удалось проверить канал — бот должен быть его админом.",
+                "Не удалось проверить канал — бот должен быть его админом.",
                 show_alert=True,
             )
         return
 
-    await callback.answer("Sending file…" if en else "Отправляю файл…")
+    await callback.answer("Готово!")
+    if isinstance(callback.message, Message):
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
     try:
-        await send_stored_content(bot, callback.from_user.id, row, en)
+        await send_stored_content(bot, callback.from_user.id, row)
         await record_file_download(file_hash, callback.from_user.id)
     except Exception as exc:
         logger.warning("Предупреждение: не удалось отправить контент %s (%s).", file_hash, exc)
-        await bot.send_message(callback.from_user.id, "Could not send the file. Try again later." if en else "Не удалось отправить. Попробуйте позже.")
-        return
-    if isinstance(callback.message, Message):
-        try:
-            await callback.message.edit_text("✅ File sent" if en else "✅ Файл отправлен")
-        except TelegramBadRequest:
-            pass
+        await bot.send_message(callback.from_user.id, "Не удалось отправить. Попробуйте позже.")
 
 
 @router.message(Command("support"), F.chat.type == ChatType.PRIVATE)
@@ -3613,9 +3592,8 @@ async def cmd_support(message: Message) -> None:
 
 
 @router.callback_query(F.data == "channel:nolink")
-@router.callback_query(F.data == "channel:nolink:en")
 async def cb_channel_without_link(callback: CallbackQuery) -> None:
-    await callback.answer("Channel link unavailable." if callback.data.endswith(":en") else "Ссылка на этот канал недоступна.", show_alert=True)
+    await callback.answer("Ссылка на этот канал недоступна.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("admin:"))
